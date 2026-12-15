@@ -43,6 +43,21 @@ class StorageTests(unittest.TestCase):
         bot.delete_ban(999, 111)
         self.assertEqual(bot.list_bans(), [])
 
+    def test_ticket_topic_round_trip_and_rejects_unmarked_channels(self):
+        topic = bot.make_ticket_topic(999, 12345, 67890)
+        self.assertEqual(
+            bot.parse_ticket_topic(topic),
+            {"guild_id": 999, "owner_id": 12345, "claimed_by": 67890},
+        )
+        self.assertIsNone(bot.parse_ticket_topic("regular channel topic"))
+        self.assertIsNone(bot.parse_ticket_topic("community-ticket:v1;guild=bad;owner=123"))
+
+    def test_hex_color_parser_accepts_hash_or_plain_hex(self):
+        self.assertEqual(bot.parse_hex_color("#5865F2").value, 0x5865F2)
+        self.assertEqual(bot.parse_hex_color("000000").value, 0x000000)
+        with self.assertRaises(ValueError):
+            bot.parse_hex_color("not-a-color")
+
 
 if __name__ == "__main__":
     unittest.main()
