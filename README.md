@@ -12,7 +12,10 @@ A persistent Discord bot with permission-checked moderation commands, join autor
 - `/ban user duration` — confirm and ban an account from this server for 1, 3, 7, 15, or 30 days, or permanently. Timed bans are automatically lifted by the running bot.
 - `/unban user` — remove a server ban and cancel its scheduled automatic unban.
 - `/welcome-config destination ...` — choose a welcome destination and optional Dashboard, Rules, Announcements / Updates, Methods, and Tutorials channels. Optional settings include embed title/description, large image, small thumbnail, footer text, and footer icon URL. Description supports `{member}` and `{server}`.
+- `/welcomer` — alias for `/welcome-config` with the same embed settings.
 - `/welcome-disable` — stop new welcome embeds without clearing the saved layout.
+
+On startup, commands sync globally and directly to every server the bot has joined, so the guild-scoped entries appear without waiting for global propagation. No `DISCORD_GUILD_ID` variable is required.
 
 Role changes additionally require the bot's highest role to be above the target role. Purge, massrole, and ban actions require confirmation; other moderation commands check the corresponding moderator permission at runtime. Discord bans are server-specific: the bot cannot IP-ban a device or ban other Discord accounts on it. Do not grant the bot Administrator; grant only the listed permissions.
 

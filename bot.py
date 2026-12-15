@@ -176,8 +176,16 @@ bot = commands.Bot(command_prefix="!", intents=intents)
 async def on_ready() -> None:
     if not getattr(bot, "_synced", False):
         synced = await bot.tree.sync()
-        bot._synced = True
         log.info("Synced %d global application commands", len(synced))
+        for guild in bot.guilds:
+            guild_ref = discord.Object(id=guild.id)
+            bot.tree.copy_global_to(guild=guild_ref)
+            try:
+                guild_synced = await bot.tree.sync(guild=guild_ref)
+                log.info("Synced %d application commands to guild %s", len(guild_synced), guild.id)
+            except discord.HTTPException:
+                log.exception("Could not sync application commands to guild %s", guild.id)
+        bot._synced = True
     if not getattr(bot, "_expiry_task", None) or bot._expiry_task.done():
         bot._expiry_task = asyncio.create_task(moderation_expiry_loop())
     log.info("Logged in as %s (%s) on %d guild(s)", bot.user, bot.user.id if bot.user else "?", len(bot.guilds))
@@ -582,6 +590,13 @@ async def welcome_config(
         "Optional channel links and image/footer settings are saved as provided.",
         ephemeral=True,
     )
+
+
+bot.tree.add_command(app_commands.Command(
+    name="welcomer",
+    description="Configure the automatic welcome embed and its channel links.",
+    callback=welcome_config.callback,
+))
 
 
 @bot.tree.command(name="welcome-disable", description="Stop sending automatic welcome embeds in this server.")
