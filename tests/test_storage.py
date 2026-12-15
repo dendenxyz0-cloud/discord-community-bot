@@ -58,6 +58,15 @@ class StorageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             bot.parse_hex_color("not-a-color")
 
+    def test_demo_hits_card_is_labeled_fictional_and_suppresses_mentions(self):
+        embed = bot.build_demo_hits_embed("@everyone", 1200, "@here", 3400)
+        self.assertIn("DEMO ONLY", embed.title)
+        self.assertIn("not verified", embed.description)
+        self.assertIn("1,200", embed.fields[1].value)
+        self.assertIn("3,400", embed.fields[2].value)
+        self.assertNotIn("@everyone", embed.fields[0].value)
+        self.assertNotIn("@here", embed.fields[3].value)
+
 
 if __name__ == "__main__":
     unittest.main()

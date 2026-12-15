@@ -179,6 +179,23 @@ def parse_hex_color(value: str) -> discord.Color:
     return discord.Color(int(raw, 16))
 
 
+def build_demo_hits_embed(username: str, robux: int, hitter_username: str, raps: int) -> discord.Embed:
+    def safe_label(value: str) -> str:
+        return discord.utils.escape_mentions(discord.utils.escape_markdown(value))
+
+    embed = discord.Embed(
+        title="DEMO ONLY — FICTIONAL SAMPLE",
+        description="All values below are made up for demonstration. They are not verified Roblox account data.",
+        color=discord.Color.dark_grey(),
+    )
+    embed.add_field(name="Fictional username", value=safe_label(username), inline=True)
+    embed.add_field(name="Robux (fictional)", value=f"{robux:,}", inline=True)
+    embed.add_field(name="RAP (fictional)", value=f"{raps:,}", inline=True)
+    embed.add_field(name="Sample hitter name (fictional)", value=safe_label(hitter_username), inline=False)
+    embed.set_footer(text="TRAINING DEMO · No live account lookup · Not real stats")
+    return embed
+
+
 def make_ticket_topic(guild_id: int, owner_id: int, claimed_by: int | None = None) -> str:
     return f"{TICKET_TOPIC_PREFIX};guild={guild_id};owner={owner_id};claimed={claimed_by or ''}"
 
@@ -875,6 +892,49 @@ async def publish_embed(
             await interaction.response.send_message("I couldn't send the embed. Check the channel permissions and embed contents.", ephemeral=True)
         return
     await interaction.followup.send("Embed sent.", ephemeral=True)
+
+
+@bot.tree.command(name="demo_hits", description="Post a clearly labeled fictional Roblox-stats demo card.")
+@app_commands.guild_only()
+@app_commands.default_permissions(manage_guild=True)
+@app_commands.describe(
+    username="Fictional/sample username label only; no Roblox lookup is performed",
+    robux="Made-up Robux number shown as demo data",
+    hitter_username="Fictional/sample name only; no user lookup or mention is performed",
+    raps="Made-up RAP number shown as demo data",
+)
+async def demo_hits(
+    interaction: discord.Interaction,
+    username: app_commands.Range[str, 1, 32],
+    robux: app_commands.Range[int, 0, 1_000_000_000_000],
+    hitter_username: app_commands.Range[str, 1, 32],
+    raps: app_commands.Range[int, 0, 1_000_000_000_000],
+):
+    if not await require_guild_permission(interaction, "manage_guild"):
+        return
+    channel = interaction.channel
+    guild = interaction.guild
+    me = guild.me if guild else None
+    if not channel or not me:
+        await interaction.response.send_message("Use this command in a server text channel.", ephemeral=True)
+        return
+    permissions = channel.permissions_for(me)
+    if not permissions.send_messages or not permissions.embed_links:
+        await interaction.response.send_message("I need Send Messages and Embed Links in this channel.", ephemeral=True)
+        return
+
+    await interaction.response.send_message(
+        "Only you can see this confirmation. A clearly labeled fictional demo card will be posted publicly in this channel; no Roblox account or avatar lookup is performed.",
+        ephemeral=True,
+    )
+    try:
+        await channel.send(
+            embed=build_demo_hits_embed(username, robux, hitter_username, raps),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+    except discord.HTTPException:
+        log.exception("Could not post demo stats embed in channel %s", getattr(channel, "id", "?"))
+        await interaction.edit_original_response(content="The demo card could not be posted. Check the channel's Send Messages and Embed Links permissions.")
 
 
 @bot.tree.command(name="welcome-config", description="Configure the welcome embed and its channel links.")
