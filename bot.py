@@ -3,7 +3,9 @@ import json
 import logging
 import os
 import sqlite3
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import time
 from typing import Awaitable, Callable
 
 import discord
@@ -30,6 +32,8 @@ def initialize_db() -> None:
     with _db() as con:
         con.execute("CREATE TABLE IF NOT EXISTS settings (guild_id TEXT PRIMARY KEY, value TEXT NOT NULL)")
         con.execute("CREATE TABLE IF NOT EXISTS autoroles (guild_id TEXT PRIMARY KEY, role_id TEXT NOT NULL)")
+        con.execute("CREATE TABLE IF NOT EXISTS mutes (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, expires_at REAL NOT NULL, PRIMARY KEY(guild_id, user_id))")
+        con.execute("CREATE TABLE IF NOT EXISTS bans (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, expires_at REAL, PRIMARY KEY(guild_id, user_id))")
 
 
 def get_settings(guild_id: int) -> dict:
@@ -63,6 +67,44 @@ def set_autorole(guild_id: int, role_id: int | None) -> None:
                 "ON CONFLICT(guild_id) DO UPDATE SET role_id=excluded.role_id",
                 (str(guild_id), str(role_id)),
             )
+
+
+def save_mute(guild_id: int, user_id: int, expires_at: float) -> None:
+    with _db() as con:
+        con.execute(
+            "INSERT INTO mutes(guild_id, user_id, expires_at) VALUES(?, ?, ?) "
+            "ON CONFLICT(guild_id, user_id) DO UPDATE SET expires_at=excluded.expires_at",
+            (str(guild_id), str(user_id), expires_at),
+        )
+
+
+def delete_mute(guild_id: int, user_id: int) -> None:
+    with _db() as con:
+        con.execute("DELETE FROM mutes WHERE guild_id = ? AND user_id = ?", (str(guild_id), str(user_id)))
+
+
+def list_mutes() -> list[sqlite3.Row]:
+    with _db() as con:
+        return con.execute("SELECT guild_id, user_id, expires_at FROM mutes").fetchall()
+
+
+def save_ban(guild_id: int, user_id: int, expires_at: float | None) -> None:
+    with _db() as con:
+        con.execute(
+            "INSERT INTO bans(guild_id, user_id, expires_at) VALUES(?, ?, ?) "
+            "ON CONFLICT(guild_id, user_id) DO UPDATE SET expires_at=excluded.expires_at",
+            (str(guild_id), str(user_id), expires_at),
+        )
+
+
+def delete_ban(guild_id: int, user_id: int) -> None:
+    with _db() as con:
+        con.execute("DELETE FROM bans WHERE guild_id = ? AND user_id = ?", (str(guild_id), str(user_id)))
+
+
+def list_bans() -> list[sqlite3.Row]:
+    with _db() as con:
+        return con.execute("SELECT guild_id, user_id, expires_at FROM bans WHERE expires_at IS NOT NULL").fetchall()
 
 
 async def require_guild_permission(interaction: discord.Interaction, permission: str) -> bool:
@@ -136,7 +178,57 @@ async def on_ready() -> None:
         synced = await bot.tree.sync()
         bot._synced = True
         log.info("Synced %d global application commands", len(synced))
+    if not getattr(bot, "_expiry_task", None) or bot._expiry_task.done():
+        bot._expiry_task = asyncio.create_task(moderation_expiry_loop())
     log.info("Logged in as %s (%s) on %d guild(s)", bot.user, bot.user.id if bot.user else "?", len(bot.guilds))
+
+
+async def moderation_expiry_loop() -> None:
+    """Expire scheduled actions and renew 30-day timeouts before Discord's 28-day limit."""
+    await bot.wait_until_ready()
+    while not bot.is_closed():
+        now = time.time()
+        for row in list_mutes():
+            guild = bot.get_guild(int(row["guild_id"]))
+            if guild is None:
+                continue
+            user_id = int(row["user_id"])
+            expires_at = float(row["expires_at"])
+            member = guild.get_member(user_id)
+            if member is None:
+                try:
+                    member = await guild.fetch_member(user_id)
+                except discord.NotFound:
+                    delete_mute(guild.id, user_id)
+                    continue
+                except discord.HTTPException:
+                    continue
+            try:
+                if now >= expires_at:
+                    await member.timeout(None, reason="Scheduled mute expired")
+                    delete_mute(guild.id, user_id)
+                elif expires_at - now <= 4 * 86400:
+                    expiry_dt = datetime.fromtimestamp(expires_at, timezone.utc)
+                    current_until = member.communication_disabled_until
+                    if current_until is None or current_until < expiry_dt - timedelta(days=1):
+                        await member.timeout(until=expiry_dt, reason="Renewing scheduled mute up to its configured expiry")
+            except discord.HTTPException:
+                log.exception("Could not process scheduled mute for %s in guild %s", user_id, guild.id)
+
+        for row in list_bans():
+            guild = bot.get_guild(int(row["guild_id"]))
+            if guild is None or float(row["expires_at"]) > now:
+                continue
+            user_id = int(row["user_id"])
+            try:
+                await guild.unban(discord.Object(id=user_id), reason="Scheduled temporary ban expired")
+            except discord.NotFound:
+                pass
+            except discord.HTTPException:
+                log.exception("Could not expire scheduled ban for %s in guild %s", user_id, guild.id)
+                continue
+            delete_ban(guild.id, user_id)
+        await asyncio.sleep(60)
 
 
 @bot.event
@@ -308,6 +400,121 @@ async def massrole(interaction: discord.Interaction, role: discord.Role):
         wait=True,
     )
     view.message = confirmation_message
+
+
+@bot.tree.command(name="mute", description="Apply a temporary Discord timeout (with a persistent scheduled expiry).")
+@app_commands.guild_only()
+@app_commands.default_permissions(moderate_members=True)
+@app_commands.choices(duration=[
+    app_commands.Choice(name="1 day", value="1d"),
+    app_commands.Choice(name="3 days", value="3d"),
+    app_commands.Choice(name="7 days", value="7d"),
+    app_commands.Choice(name="15 days", value="15d"),
+    app_commands.Choice(name="30 days", value="30d"),
+])
+async def mute(interaction: discord.Interaction, member: discord.Member, duration: app_commands.Choice[str]):
+    if not await require_guild_permission(interaction, "moderate_members"):
+        return
+    guild = interaction.guild
+    me = guild.me if guild else None
+    if not me or not me.guild_permissions.moderate_members:
+        await interaction.response.send_message("I need the Moderate Members permission.", ephemeral=True)
+        return
+    if member.id == guild.owner_id or member.top_role >= me.top_role:
+        await interaction.response.send_message("I cannot timeout the server owner or a member with an equal/higher role than mine.", ephemeral=True)
+        return
+    days = int(duration.value.removesuffix("d"))
+    expires_at = datetime.now(timezone.utc) + timedelta(days=days)
+    native_until = min(expires_at, datetime.now(timezone.utc) + timedelta(days=28))
+    try:
+        await member.timeout(until=native_until, reason=f"{days}-day mute requested by {interaction.user} ({interaction.user.id})")
+    except discord.HTTPException as exc:
+        await interaction.response.send_message(f"Discord could not apply the timeout: {exc}", ephemeral=True)
+        return
+    save_mute(guild.id, member.id, expires_at.timestamp())
+    note = " (the bot will renew the native timeout before Discord's 28-day ceiling)" if days == 30 else ""
+    await interaction.response.send_message(f"Timed out {member.mention} for **{duration.value}**.{note}", ephemeral=True)
+
+
+@bot.tree.command(name="unmute", description="Remove a member's Discord timeout and cancel its scheduled expiry.")
+@app_commands.guild_only()
+@app_commands.default_permissions(moderate_members=True)
+async def unmute(interaction: discord.Interaction, member: discord.Member):
+    if not await require_guild_permission(interaction, "moderate_members"):
+        return
+    guild = interaction.guild
+    me = guild.me if guild else None
+    if not me or not me.guild_permissions.moderate_members:
+        await interaction.response.send_message("I need the Moderate Members permission.", ephemeral=True)
+        return
+    try:
+        await member.timeout(None, reason=f"Unmuted by {interaction.user} ({interaction.user.id})")
+    except discord.HTTPException as exc:
+        await interaction.response.send_message(f"Discord could not remove the timeout: {exc}", ephemeral=True)
+        return
+    delete_mute(guild.id, member.id)
+    await interaction.response.send_message(f"Removed the timeout from {member.mention}.", ephemeral=True)
+
+
+@bot.tree.command(name="ban", description="Ban an account from this server, optionally for a fixed duration (requires confirmation).")
+@app_commands.guild_only()
+@app_commands.default_permissions(ban_members=True)
+@app_commands.choices(duration=[
+    app_commands.Choice(name="1 day", value="1d"),
+    app_commands.Choice(name="3 days", value="3d"),
+    app_commands.Choice(name="7 days", value="7d"),
+    app_commands.Choice(name="15 days", value="15d"),
+    app_commands.Choice(name="30 days", value="30d"),
+    app_commands.Choice(name="Permanent", value="permanent"),
+])
+async def ban(interaction: discord.Interaction, user: discord.User, duration: app_commands.Choice[str]):
+    if not await require_guild_permission(interaction, "ban_members"):
+        return
+    guild = interaction.guild
+    me = guild.me if guild else None
+    if not me or not me.guild_permissions.ban_members:
+        await interaction.response.send_message("I need the Ban Members permission.", ephemeral=True)
+        return
+    target_member = guild.get_member(user.id)
+    if target_member and (target_member.id == guild.owner_id or target_member.top_role >= me.top_role):
+        await interaction.response.send_message("I cannot ban the server owner or a member with an equal/higher role than mine.", ephemeral=True)
+        return
+    expires_at = None if duration.value == "permanent" else (datetime.now(timezone.utc) + timedelta(days=int(duration.value.removesuffix("d")))).timestamp()
+    expiry_label = "permanently" if expires_at is None else f"for **{duration.value}**"
+
+    async def apply_ban() -> str:
+        await guild.ban(user, reason=f"Confirmed {duration.value} ban by {interaction.user} ({interaction.user.id})")
+        save_ban(guild.id, user.id, expires_at)
+        return f"Banned **{discord.utils.escape_markdown(str(user))}** {expiry_label} from **{discord.utils.escape_markdown(guild.name)}**. This is a ban from this server only."
+
+    view = ConfirmView(interaction.user.id, apply_ban)
+    await interaction.response.send_message(
+        f"Confirm banning **{discord.utils.escape_markdown(str(user))}** {expiry_label} from **{discord.utils.escape_markdown(guild.name)}**? "
+        "This is a server-specific Discord ban; it cannot IP-ban a device or automatically ban other accounts.",
+        view=view,
+        ephemeral=True,
+    )
+    view.message = await interaction.original_response()
+
+
+@bot.tree.command(name="unban", description="Remove a server ban and cancel any scheduled automatic unban.")
+@app_commands.guild_only()
+@app_commands.default_permissions(ban_members=True)
+async def unban(interaction: discord.Interaction, user: discord.User):
+    if not await require_guild_permission(interaction, "ban_members"):
+        return
+    guild = interaction.guild
+    me = guild.me if guild else None
+    if not me or not me.guild_permissions.ban_members:
+        await interaction.response.send_message("I need the Ban Members permission.", ephemeral=True)
+        return
+    try:
+        await guild.unban(user, reason=f"Unbanned by {interaction.user} ({interaction.user.id})")
+    except discord.HTTPException as exc:
+        await interaction.response.send_message(f"Discord could not remove the ban: {exc}", ephemeral=True)
+        return
+    delete_ban(guild.id, user.id)
+    await interaction.response.send_message(f"Unbanned **{discord.utils.escape_markdown(str(user))}** from this server.", ephemeral=True)
 
 
 @bot.tree.command(name="welcome-config", description="Configure the welcome embed and its channel links.")
