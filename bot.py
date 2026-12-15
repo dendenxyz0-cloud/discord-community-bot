@@ -605,7 +605,12 @@ def main() -> None:
     initialize_db()
     token = os.getenv("DISCORD_TOKEN")
     if not token:
-        raise RuntimeError("DISCORD_TOKEN environment variable is required")
+        if not os.getenv("RAILWAY_ENVIRONMENT"):
+            raise RuntimeError("DISCORD_TOKEN environment variable is required")
+        log.warning("DISCORD_TOKEN is not set; idling until it is added in Railway Variables and the service restarts")
+        while not token:
+            time.sleep(60)
+            token = os.getenv("DISCORD_TOKEN")
     bot.run(token, log_handler=None)
 
 

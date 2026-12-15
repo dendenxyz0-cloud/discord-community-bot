@@ -30,6 +30,8 @@ Role changes additionally require the bot's highest role to be above the target 
 2. In the Railway service's **Variables**, add `DISCORD_TOKEN` with the bot token.
 3. Add a persistent Railway Volume mounted at `/data`, and set `DATABASE_PATH=/data/bot.db`. Without a volume, configuration may be lost when the service is recreated.
 4. Ensure the service is a continuously running worker (not a one-off job), then deploy. Free Trial provides a one-time credit grant for a limited period; Railway may stop deployments when the trial ends or credits run out. The Free plan may sleep, so neither is a 24/7 uptime guarantee.
+
+If the first deployment starts before `DISCORD_TOKEN` is set, the worker idles instead of crash-looping; add the secret in the Railway service's Variables and allow Railway to restart/redeploy it.
 5. Check deployment logs for “Synced … global application commands” and “Logged in as …”. Global slash command propagation can take a short while.
 6. In the Discord server, run `/welcome-config` and `/autorole` to configure behavior.
 
