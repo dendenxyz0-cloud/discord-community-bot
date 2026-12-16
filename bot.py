@@ -179,25 +179,20 @@ def parse_hex_color(value: str) -> discord.Color:
     return discord.Color(int(raw, 16))
 
 
-def build_demo_hits_embed(username: str, robux: int, hitter_username: str, raps: int) -> discord.Embed:
-    def safe_label(value: str) -> str:
-        return discord.utils.escape_mentions(discord.utils.escape_markdown(value))
-
-    embed = discord.Embed(
-        title="DEMO ONLY — FICTIONAL SAMPLE",
-        description="All values below are made up for demonstration. They are not verified Roblox account data.",
-        color=discord.Color.dark_grey(),
-    )
-    embed.add_field(name="Fictional username", value=safe_label(username), inline=True)
-    embed.add_field(name="Robux (fictional)", value=f"{robux:,}", inline=True)
-    embed.add_field(name="RAP (fictional)", value=f"{raps:,}", inline=True)
-    embed.add_field(name="Sample hitter name (fictional)", value=safe_label(hitter_username), inline=False)
-    embed.set_footer(text="TRAINING DEMO · No live account lookup · Not real stats")
-    return embed
-
-
 def make_ticket_topic(guild_id: int, owner_id: int, claimed_by: int | None = None) -> str:
     return f"{TICKET_TOPIC_PREFIX};guild={guild_id};owner={owner_id};claimed={claimed_by or ''}"
+
+
+def render_welcome_description(template: str, member_mention: str, server_name: str, member_count: int) -> str:
+    escaped_server_name = discord.utils.escape_markdown(server_name)
+    rendered = (
+        template.replace("{member}", member_mention)
+        .replace("{server}", escaped_server_name)
+        .replace("{member_count}", str(member_count))
+    )
+    if "{member_count}" not in template:
+        rendered += f"\n\nYou're member **#{member_count}** of **{escaped_server_name}**!"
+    return rendered
 
 
 def parse_ticket_topic(topic: str | None) -> dict[str, int | None] | None:
@@ -473,11 +468,13 @@ async def on_member_join(member: discord.Member) -> None:
     if not isinstance(channel, discord.TextChannel):
         return
 
+    member_count = member.guild.member_count or len(member.guild.members)
+    description_template = settings.get("description") or "Welcome! You're member **#{member_count}** of **{server}**!"
     embed = discord.Embed(
         title=settings.get("title") or "Welcome!",
-        description=(settings.get("description") or "Welcome {member} to **{server}**!").replace(
-            "{member}", member.mention
-        ).replace("{server}", discord.utils.escape_markdown(member.guild.name)),
+        description=render_welcome_description(
+            description_template, member.mention, member.guild.name, member_count
+        ),
         color=discord.Color.from_rgb(22, 22, 22),
     )
     labels = [
@@ -495,15 +492,21 @@ async def on_member_join(member: discord.Member) -> None:
                 embed.add_field(name=label, value=linked_channel.mention, inline=False)
     if settings.get("image_url"):
         embed.set_image(url=settings["image_url"])
-    if settings.get("thumbnail_url"):
-        embed.set_thumbnail(url=settings["thumbnail_url"])
+    embed.set_thumbnail(url=settings.get("thumbnail_url") or member.display_avatar.url)
     footer_text = settings.get("footer_text")
     footer_icon = settings.get("footer_icon_url")
     if footer_text or footer_icon:
         embed.set_footer(text=footer_text, icon_url=footer_icon)
     embed.set_author(name=member.display_name, icon_url=member.display_avatar.url)
     try:
-        await channel.send(embed=embed)
+        await channel.send(
+            content=member.mention if "{member}" not in description_template else None,
+            embed=embed,
+            allowed_mentions=discord.AllowedMentions(
+                users=[member] if "{member}" not in description_template else [],
+                roles=[], everyone=False, replied_user=False,
+            ),
+        )
     except discord.HTTPException:
         log.exception("Could not post welcome message for member %s", member.id)
 
@@ -707,11 +710,11 @@ async def ban(interaction: discord.Interaction, user: discord.User, duration: ap
     async def apply_ban() -> str:
         await guild.ban(user, reason=f"Confirmed {duration.value} ban by {interaction.user} ({interaction.user.id})")
         save_ban(guild.id, user.id, expires_at)
-        return f"Banned **{discord.utils.escape_markdown(str(user))}** {expiry_label} from **{discord.utils.escape_markdown(guild.name)}**. This is a ban from this server only."
+        return f"Banned {user.mention} {expiry_label} from **{discord.utils.escape_markdown(guild.name)}**. This is a ban from this server only."
 
     view = ConfirmView(interaction.user.id, apply_ban)
     await interaction.response.send_message(
-        f"Confirm banning **{discord.utils.escape_markdown(str(user))}** {expiry_label} from **{discord.utils.escape_markdown(guild.name)}**? "
+        f"Confirm banning {user.mention} {expiry_label} from **{discord.utils.escape_markdown(guild.name)}**? "
         "This is a server-specific Discord ban; it cannot IP-ban a device or automatically ban other accounts.",
         view=view,
         ephemeral=True,
@@ -736,7 +739,7 @@ async def unban(interaction: discord.Interaction, user: discord.User):
         await interaction.response.send_message(f"Discord could not remove the ban: {exc}", ephemeral=True)
         return
     delete_ban(guild.id, user.id)
-    await interaction.response.send_message(f"Unbanned **{discord.utils.escape_markdown(str(user))}** from this server.", ephemeral=True)
+    await interaction.response.send_message(f"Unbanned {user.mention} from this server.", ephemeral=True)
 
 
 @bot.tree.command(name="ticket", description="Post a configurable private support-ticket panel.")
@@ -894,49 +897,6 @@ async def publish_embed(
     await interaction.followup.send("Embed sent.", ephemeral=True)
 
 
-@bot.tree.command(name="demo_hits", description="Post a clearly labeled fictional Roblox-stats demo card.")
-@app_commands.guild_only()
-@app_commands.default_permissions(manage_guild=True)
-@app_commands.describe(
-    username="Fictional/sample username label only; no Roblox lookup is performed",
-    robux="Made-up Robux number shown as demo data",
-    hitter_username="Fictional/sample name only; no user lookup or mention is performed",
-    raps="Made-up RAP number shown as demo data",
-)
-async def demo_hits(
-    interaction: discord.Interaction,
-    username: app_commands.Range[str, 1, 32],
-    robux: app_commands.Range[int, 0, 1_000_000_000_000],
-    hitter_username: app_commands.Range[str, 1, 32],
-    raps: app_commands.Range[int, 0, 1_000_000_000_000],
-):
-    if not await require_guild_permission(interaction, "manage_guild"):
-        return
-    channel = interaction.channel
-    guild = interaction.guild
-    me = guild.me if guild else None
-    if not channel or not me:
-        await interaction.response.send_message("Use this command in a server text channel.", ephemeral=True)
-        return
-    permissions = channel.permissions_for(me)
-    if not permissions.send_messages or not permissions.embed_links:
-        await interaction.response.send_message("I need Send Messages and Embed Links in this channel.", ephemeral=True)
-        return
-
-    await interaction.response.send_message(
-        "Only you can see this confirmation. A clearly labeled fictional demo card will be posted publicly in this channel; no Roblox account or avatar lookup is performed.",
-        ephemeral=True,
-    )
-    try:
-        await channel.send(
-            embed=build_demo_hits_embed(username, robux, hitter_username, raps),
-            allowed_mentions=discord.AllowedMentions.none(),
-        )
-    except discord.HTTPException:
-        log.exception("Could not post demo stats embed in channel %s", getattr(channel, "id", "?"))
-        await interaction.edit_original_response(content="The demo card could not be posted. Check the channel's Send Messages and Embed Links permissions.")
-
-
 @bot.tree.command(name="welcome-config", description="Configure the welcome embed and its channel links.")
 @app_commands.guild_only()
 @app_commands.default_permissions(manage_guild=True)
@@ -948,9 +908,9 @@ async def demo_hits(
     methods="Optional Methods channel link",
     tutorials="Optional Tutorials channel link",
     title="Embed title (optional)",
-    description="Text above the channel links. Supports {member} and {server} (optional)",
+    description="Text above the channel links. Supports {member}, {server}, {member_count} (optional)",
     image_url="Large embed image URL (optional)",
-    thumbnail_url="Small embed thumbnail URL (optional)",
+    thumbnail_url="Custom thumbnail; if omitted, use the joining member's avatar (optional)",
     footer_text="Footer label (optional)",
     footer_icon_url="Small footer icon URL (optional)",
 )

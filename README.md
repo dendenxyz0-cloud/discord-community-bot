@@ -13,12 +13,11 @@ A persistent Discord bot with permission-checked moderation commands, join autor
 - `/unban user` — remove a server ban and cancel its scheduled automatic unban.
 - `/ticket destination color message [notify_role]` — post a persistent support panel. The button creates one private channel per member, visible to the ticket creator and staff roles with Administrator or Manage Channels. The creator can close their own ticket; admins/channel managers can claim or close any ticket. **Close deletes the ticket channel immediately.** The optional notification role is pinged inside new tickets.
 - `/embed message color [clickable_link] [link_url] [big_thumbnail] [footer] [footer_thumbnail] [small_thumbnail]` — send a configurable embed in the current channel. Colors use six-digit hex (for example `#5865F2`); the big image, footer icon, and small thumbnail URLs are optional. When `clickable_link` is enabled, the embed gets an “Open link” title that points to `link_url` (Discord does not make the entire embed clickable).
-- `/demo_hits username robux hitter_username raps` — admin-only, posts a public demo card after an ephemeral confirmation. The card is prominently labeled fictional, mentions are suppressed, and no Roblox profile or avatar lookup is performed.
-- `/welcome-config destination ...` — choose a welcome destination and optional Dashboard, Rules, Announcements / Updates, Methods, and Tutorials channels. Optional settings include embed title/description, large image, small thumbnail, footer text, and footer icon URL. Description supports `{member}` and `{server}`.
+- `/welcome-config destination ...` — choose a welcome destination and optional Dashboard, Rules, Announcements / Updates, Methods, and Tutorials channels. Join embeds automatically use the new member's avatar as the thumbnail; a configured custom thumbnail overrides it, and `image_url` adds a large image. The default message welcomes the joiner and shows their live member number. Custom descriptions get a member-count line automatically unless they include `{member_count}` themselves. Description supports `{member}`, `{server}`, and `{member_count}`.
 - `/welcomer` — alias for `/welcome-config` with the same embed settings.
 - `/welcome-disable` — stop new welcome embeds without clearing the saved layout.
 
-On startup, commands sync globally and directly to every server the bot has joined, so the guild-scoped entries appear without waiting for global propagation. No `DISCORD_GUILD_ID` variable is required.
+On startup, commands sync globally and directly to every server the bot has joined, so the guild-scoped entries appear without waiting for global propagation. No `DISCORD_GUILD_ID` variable is required. User-targeting moderation replies use Discord's clickable member mention rather than displaying a raw ID.
 
 Role changes additionally require the bot's highest role to be above the target role. Purge, massrole, and ban actions require confirmation; other moderation commands check the corresponding moderator permission at runtime. Ticket panels and embed publishing require Manage Server; private ticket creation additionally requires Manage Channels. The bot also needs Manage Channels, View Channels, Send Messages, and Embed Links for ticket handling. A notification role should be mentionable (otherwise the bot needs Mention @everyone). Discord bans are server-specific: the bot cannot IP-ban a device or ban other Discord accounts on it. Do not grant the bot Administrator; grant only the listed permissions.
 
@@ -39,7 +38,7 @@ Role changes additionally require the bot's highest role to be above the target 
 
 If the first deployment starts before `DISCORD_TOKEN` is set, the worker idles instead of crash-looping; add the secret in the Railway service's Variables and allow Railway to restart/redeploy it.
 5. Check deployment logs for “Synced … global application commands” and “Logged in as …”. Global slash command propagation can take a short while.
-6. In the Discord server, run `/welcome-config` and `/autorole` to configure behavior. Use `/ticket` to post the support panel and `/embed` to send a styled embed.
+6. In the Discord server, run `/welcomer` (or `/welcome-config`) and `/autorole` to configure behavior. Use `/ticket` to post the support panel and `/embed` to send a styled embed.
 
 Railway authorization and deployment require the account owner's own approval. Do not share login codes or bot tokens in chat; enter them only in Railway's/Discord's official secret fields.
 

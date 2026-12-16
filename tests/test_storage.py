@@ -58,14 +58,19 @@ class StorageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             bot.parse_hex_color("not-a-color")
 
-    def test_demo_hits_card_is_labeled_fictional_and_suppresses_mentions(self):
-        embed = bot.build_demo_hits_embed("@everyone", 1200, "@here", 3400)
-        self.assertIn("DEMO ONLY", embed.title)
-        self.assertIn("not verified", embed.description)
-        self.assertIn("1,200", embed.fields[1].value)
-        self.assertIn("3,400", embed.fields[2].value)
-        self.assertNotIn("@everyone", embed.fields[0].value)
-        self.assertNotIn("@here", embed.fields[3].value)
+    def test_welcome_template_uses_user_mention_server_and_live_count(self):
+        rendered = bot.render_welcome_description(
+            "Welcome {member}! You're member #{member_count} of {server}.",
+            "<@12345>",
+            "A *Great* Server",
+            918,
+        )
+        self.assertIn("<@12345>", rendered)
+        self.assertIn("#918", rendered)
+        self.assertIn(r"A \*Great\* Server", rendered)
+        self.assertNotIn("{member_count}", rendered)
+        custom_without_count = bot.render_welcome_description("Welcome {member}!", "<@7>", "Server", 19)
+        self.assertIn("You're member **#19** of **Server**!", custom_without_count)
 
 
 if __name__ == "__main__":
