@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 import bot
 
@@ -71,6 +72,21 @@ class StorageTests(unittest.TestCase):
         self.assertNotIn("{member_count}", rendered)
         custom_without_count = bot.render_welcome_description("Welcome {member}!", "<@7>", "Server", 19)
         self.assertIn("You're member **#19** of **Server**!", custom_without_count)
+
+    def test_inviter_matches_only_a_single_increased_invite(self):
+        inviter = SimpleNamespace(mention="<@111>")
+        used_invite = SimpleNamespace(code="abc", uses=4, inviter=inviter)
+        unchanged_invite = SimpleNamespace(code="xyz", uses=5, inviter=None)
+        self.assertIs(
+            bot.find_inviter_from_invite_changes(
+                {"abc": 3, "xyz": 5}, [used_invite, unchanged_invite]
+            ),
+            inviter,
+        )
+        second_used = SimpleNamespace(code="xyz", uses=6, inviter=SimpleNamespace(mention="<@222>"))
+        self.assertIsNone(
+            bot.find_inviter_from_invite_changes({"abc": 3, "xyz": 5}, [used_invite, second_used])
+        )
 
 
 if __name__ == "__main__":

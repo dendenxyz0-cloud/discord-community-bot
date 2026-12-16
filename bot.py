@@ -375,6 +375,54 @@ class TicketPanelView(discord.ui.View):
 intents = discord.Intents.default()
 intents.members = True
 bot = commands.Bot(command_prefix="!", intents=intents)
+invite_usage_cache: dict[int, dict[str, int]] = {}
+
+
+def find_inviter_from_invite_changes(
+    previous_uses: dict[str, int], invites: list[discord.Invite]
+) -> discord.User | discord.Member | None:
+    increased = [
+        invite for invite in invites
+        if int(invite.uses or 0) > previous_uses.get(invite.code, 0)
+    ]
+    return increased[0].inviter if len(increased) == 1 else None
+
+
+async def refresh_invite_snapshot(guild: discord.Guild) -> None:
+    me = guild.me
+    if not me or not me.guild_permissions.manage_guild:
+        log.info("Invite attribution unavailable in guild %s: grant Manage Server to the bot", guild.id)
+        return
+    try:
+        invites = await guild.invites()
+    except discord.Forbidden:
+        log.info("Invite attribution unavailable in guild %s: the bot cannot view server invites", guild.id)
+        invite_usage_cache.pop(guild.id, None)
+        return
+    except discord.HTTPException:
+        log.exception("Could not read invites for guild %s", guild.id)
+        return
+    invite_usage_cache[guild.id] = {invite.code: int(invite.uses or 0) for invite in invites}
+
+
+async def inviter_for_join(guild: discord.Guild) -> discord.User | discord.Member | None:
+    me = guild.me
+    if not me or not me.guild_permissions.manage_guild:
+        return None
+    try:
+        invites = await guild.invites()
+    except discord.Forbidden:
+        log.info("Cannot identify inviter in guild %s; grant Manage Server to the bot", guild.id)
+        invite_usage_cache.pop(guild.id, None)
+        return None
+    except discord.HTTPException:
+        log.exception("Could not refresh invite usage for guild %s", guild.id)
+        return None
+
+    previous_uses = invite_usage_cache.get(guild.id)
+    inviter = find_inviter_from_invite_changes(previous_uses, invites) if previous_uses is not None else None
+    invite_usage_cache[guild.id] = {invite.code: int(invite.uses or 0) for invite in invites}
+    return inviter
 
 
 @bot.event
@@ -383,6 +431,9 @@ async def on_ready() -> None:
         bot.add_view(TicketPanelView())
         bot.add_view(TicketControlsView())
         bot._ticket_views_registered = True
+    for guild in bot.guilds:
+        if guild.id not in invite_usage_cache:
+            await refresh_invite_snapshot(guild)
     if not getattr(bot, "_synced", False):
         synced = await bot.tree.sync()
         log.info("Synced %d global application commands", len(synced))
@@ -468,6 +519,7 @@ async def on_member_join(member: discord.Member) -> None:
     if not isinstance(channel, discord.TextChannel):
         return
 
+    inviter = await inviter_for_join(member.guild)
     member_count = member.guild.member_count or len(member.guild.members)
     description_template = settings.get("description") or "Welcome! You're member **#{member_count}** of **{server}**!"
     embed = discord.Embed(
@@ -476,6 +528,11 @@ async def on_member_join(member: discord.Member) -> None:
             description_template, member.mention, member.guild.name, member_count
         ),
         color=discord.Color.from_rgb(22, 22, 22),
+    )
+    embed.add_field(
+        name="Invited by",
+        value=inviter.mention if inviter else "Unknown (invite not tracked)",
+        inline=False,
     )
     labels = [
         ("Dashboard", "dashboard_channel_id"),
@@ -490,8 +547,13 @@ async def on_member_join(member: discord.Member) -> None:
             linked_channel = member.guild.get_channel(int(channel_id))
             if linked_channel:
                 embed.add_field(name=label, value=linked_channel.mention, inline=False)
+    welcome_banner_path = Path(__file__).parent / "assets" / "welcome-banner.jpg"
+    welcome_banner: discord.File | None = None
     if settings.get("image_url"):
         embed.set_image(url=settings["image_url"])
+    elif welcome_banner_path.is_file():
+        welcome_banner = discord.File(str(welcome_banner_path), filename="welcome-banner.jpg")
+        embed.set_image(url="attachment://welcome-banner.jpg")
     embed.set_thumbnail(url=settings.get("thumbnail_url") or member.display_avatar.url)
     footer_text = settings.get("footer_text")
     footer_icon = settings.get("footer_icon_url")
@@ -499,6 +561,9 @@ async def on_member_join(member: discord.Member) -> None:
         embed.set_footer(text=footer_text, icon_url=footer_icon)
     embed.set_author(name=member.display_name, icon_url=member.display_avatar.url)
     try:
+        send_options = {}
+        if welcome_banner:
+            send_options["file"] = welcome_banner
         await channel.send(
             content=member.mention if "{member}" not in description_template else None,
             embed=embed,
@@ -506,6 +571,7 @@ async def on_member_join(member: discord.Member) -> None:
                 users=[member] if "{member}" not in description_template else [],
                 roles=[], everyone=False, replied_user=False,
             ),
+            **send_options,
         )
     except discord.HTTPException:
         log.exception("Could not post welcome message for member %s", member.id)
